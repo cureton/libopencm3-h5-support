@@ -34,6 +34,16 @@
 
 static void dwc_flush_txfifo(usbd_device *usbd_dev, uint8_t ep);
 
+/*
+ * Isochronous endpoints only send or receive in frames of the parity set in their control register.
+ * Returns the bit (SEVNFRM or SODDFRM, the same bits for IN and OUT) for the next frame.
+ */
+static uint32_t dwc_next_frame_parity(usbd_device *const usbd_dev)
+{
+	const uint32_t frame = (REBASE(OTG_DSTS) & OTG_DSTS_FNSOF_MASK) >> OTG_DSTS_FNSOF_SHIFT;
+	return (frame & 1U) ? OTG_DIEPCTLX_SEVNFRM : OTG_DIEPCTLX_SODDFRM;
+}
+
 void dwc_set_address(usbd_device *const usbd_dev, const uint8_t address)
 {
 	REBASE(OTG_DCFG) = (REBASE(OTG_DCFG) & ~OTG_DCFG_DAD) | ((address << 4U) & OTG_DCFG_DAD);
@@ -96,9 +106,11 @@ void dwc_ep_setup(usbd_device *const usbd_dev, const uint8_t endpoint_address, c
 			/* Set up this OUT endpoint, arming it so we can get data from it */
 			usbd_dev->doeptsiz[ep] = OTG_DOEPSIZX_PKTCNT(1U) | (max_packet_length & OTG_DOEPSIZX_XFRSIZ_MASK);
 			REBASE(OTG_DOEPTSIZ(ep)) = usbd_dev->doeptsiz[ep];
-			REBASE(OTG_DOEPCTL(ep)) = OTG_DOEPCTL0_EPENA | OTG_DOEPCTL0_CNAK | OTG_DOEPCTL0_USBAEP |
-				OTG_DOEPCTLX_SD0PID | (type << OTG_DOEPCTLX_EPTYP_SHIFT) |
-				(max_packet_length & OTG_DOEPCTLX_MPSIZ_MASK);
+			/* Isochronous endpoints receive in the next frame, the others start with DATA0 */
+			const uint32_t pid_or_frame =
+				type == USB_ENDPOINT_ATTR_ISOCHRONOUS ? dwc_next_frame_parity(usbd_dev) : OTG_DOEPCTLX_SD0PID;
+			REBASE(OTG_DOEPCTL(ep)) = OTG_DOEPCTL0_EPENA | OTG_DOEPCTL0_CNAK | OTG_DOEPCTL0_USBAEP | pid_or_frame |
+				(type << OTG_DOEPCTLX_EPTYP_SHIFT) | (max_packet_length & OTG_DOEPCTLX_MPSIZ_MASK);
 
 			/* Install the user's callback provided */
 			usbd_dev->user_callback_ctr[ep][USB_TRANSACTION_OUT] = callback;
@@ -247,8 +259,11 @@ uint16_t dwc_ep_write_packet(
 		REBASE(OTG_DIEPTSIZ0) = OTG_DIEPSIZ0_PKTCNT | (length & OTG_DIEPSIZ0_XFRSIZ_MASK);
 	else
 		REBASE(OTG_DIEPTSIZ(ep)) = OTG_DIEPSIZX_MCNT_1 | OTG_DIEPSIZX_PKTCNT(1) | (length & OTG_DIEPSIZX_XFRSIZ_MASK);
-	/* Arm the endpoint for send */
-	REBASE(OTG_DIEPCTL(ep)) |= OTG_DIEPCTL0_EPENA | OTG_DIEPCTL0_CNAK;
+	/* Arm the endpoint for send; isochronous endpoints send in the next frame */
+	uint32_t arm = OTG_DIEPCTL0_EPENA | OTG_DIEPCTL0_CNAK;
+	if (ep != 0U && (REBASE(OTG_DIEPCTL(ep)) & OTG_DIEPCTLX_EPTYP_MASK) == OTG_DIEPCTLX_EPTYP_ISO)
+		arm |= dwc_next_frame_parity(usbd_dev);
+	REBASE(OTG_DIEPCTL(ep)) |= arm;
 
 	/* Figure out how many bytes can be written as u32 chunks */
 	const size_t aligned_length = length & ~3U;
@@ -429,8 +444,11 @@ void dwc_poll(usbd_device *const usbd_dev)
 		/* If this is for a completion, re-arm the endpoint, preserving ACK state */
 		if (phase == OTG_GRXSTSP_PKTSTS_SETUP_COMP || phase == OTG_GRXSTSP_PKTSTS_OUT_COMP) {
 			REBASE(OTG_DOEPTSIZ(ep)) = usbd_dev->doeptsiz[ep];
-			REBASE(OTG_DOEPCTL(ep)) |=
-				OTG_DOEPCTL0_EPENA | (usbd_dev->force_nak[ep] ? OTG_DOEPCTL0_SNAK : OTG_DOEPCTL0_CNAK);
+			uint32_t arm = OTG_DOEPCTL0_EPENA | (usbd_dev->force_nak[ep] ? OTG_DOEPCTL0_SNAK : OTG_DOEPCTL0_CNAK);
+			/* Isochronous endpoints receive in the next frame */
+			if (ep != 0U && (REBASE(OTG_DOEPCTL(ep)) & OTG_DOEPCTLX_EPTYP_MASK) == OTG_DOEPCTLX_EPTYP_ISO)
+				arm |= dwc_next_frame_parity(usbd_dev);
+			REBASE(OTG_DOEPCTL(ep)) |= arm;
 		}
 	}
 
@@ -451,6 +469,21 @@ void dwc_poll(usbd_device *const usbd_dev)
 			endpoints_mask >>= 1U;
 			++ep;
 		}
+	}
+
+	/*
+	 * An isochronous OUT endpoint received nothing in the frame just ended: it is armed for a frame
+	 * parity the host isn't using (it was enabled at some earlier frame). Arm it for the other one, the
+	 * next frame's, so the next packet isn't dropped.
+	 */
+	if (status & OTG_GINTSTS_INCOMPISOOUT) {
+		for (size_t ep = 1U; ep < ENDPOINT_COUNT; ++ep) {
+			const uint32_t ctl = REBASE(OTG_DOEPCTL(ep));
+			if ((ctl & OTG_DOEPCTLX_EPTYP_MASK) == OTG_DOEPCTLX_EPTYP_ISO && (ctl & OTG_DOEPCTL0_EPENA))
+				REBASE(OTG_DOEPCTL(ep)) =
+					ctl | ((ctl & OTG_DOEPCTLX_EONUM) ? OTG_DOEPCTLX_SEVNFRM : OTG_DOEPCTLX_SODDFRM);
+		}
+		REBASE(OTG_GINTSTS) = OTG_GINTSTS_INCOMPISOOUT;
 	}
 
 	/* Process suspend and wakeup interrupts */
