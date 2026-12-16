@@ -33,6 +33,7 @@
 #define REBASE(x)        MMIO32((x) + (dev_base_address))
 
 static void dwc_flush_txfifo(usbd_device *usbd_dev, uint8_t ep);
+static void dwc_ep_in_cancel(usbd_device *usbd_dev, uint8_t ep);
 
 void dwc_set_address(usbd_device *const usbd_dev, const uint8_t address)
 {
@@ -55,6 +56,7 @@ void dwc_ep_setup(usbd_device *const usbd_dev, const uint8_t endpoint_address, c
 		/* Update our internal state for how the FIFOs are presently allocated */
 		usbd_dev->fifo_mem_top_ep0 = usbd_dev->driver->rx_fifo_size + packet_length;
 		usbd_dev->fifo_mem_top = usbd_dev->fifo_mem_top_ep0;
+		usbd_dev->txfifo_allocated = 0U;
 		/* Configure EP0 IN to allow us to send packets appropriately */
 #ifdef STM32H7
 		REBASE(OTG_DIEPCTL0) = (max_packet_length & OTG_DIEPCTLX_MPSIZ_MASK);
@@ -103,9 +105,20 @@ void dwc_ep_setup(usbd_device *const usbd_dev, const uint8_t endpoint_address, c
 			/* Install the user's callback provided */
 			usbd_dev->user_callback_ctr[ep][USB_TRANSACTION_OUT] = callback;
 		} else {
-			/* Set up this IN endpoint, allocating space for it in the FIFO memory */
-			REBASE(OTG_DIEPTXF(ep)) = (packet_length << 16U) | usbd_dev->fifo_mem_top;
-			usbd_dev->fifo_mem_top += packet_length;
+			/*
+			 * Set up this IN endpoint, allocating space for it in the FIFO memory. An endpoint set up again
+			 * since the last reset (as alternate settings do on every SET_INTERFACE) keeps the space it
+			 * has if that is enough: allocating anew each time runs off the end of the FIFO memory.
+			 */
+			if (!(usbd_dev->txfifo_allocated & (1U << ep)) ||
+				(REBASE(OTG_DIEPTXF(ep)) >> 16U) < packet_length) {
+				REBASE(OTG_DIEPTXF(ep)) = (packet_length << 16U) | usbd_dev->fifo_mem_top;
+				usbd_dev->fifo_mem_top += packet_length;
+				usbd_dev->txfifo_allocated |= 1U << ep;
+			}
+			/* If it was set up before and still holds a packet, drop that */
+			if (REBASE(OTG_DIEPCTL(ep)) & OTG_DIEPCTL0_EPENA)
+				dwc_ep_in_cancel(usbd_dev, ep);
 			REBASE(OTG_DIEPTSIZ(ep)) = 0U;
 			/* Enable the endpoint but do not yet arm it as we've not yet got anything to send */
 			REBASE(OTG_DIEPCTL(ep)) = OTG_DIEPCTL0_SNAK | OTG_DIEPCTL0_USBAEP | OTG_DIEPCTLX_SD0PID |
@@ -122,6 +135,7 @@ void dwc_endpoints_reset(usbd_device *const usbd_dev)
 {
 	/* Start by resetting our FIFO setup state */
 	usbd_dev->fifo_mem_top = usbd_dev->fifo_mem_top_ep0;
+	usbd_dev->txfifo_allocated = 0U;
 
 	/*
 	 * Now loop through all endpoints and make sure we're NAK'ing and they're properly disabled
@@ -233,14 +247,8 @@ uint16_t dwc_ep_write_packet(
 		return 0U;
 	}
 	/* If it's still enabled but being NAK'd, flush FIFO and reset */
-	if ((REBASE(OTG_DIEPCTL(ep)) & OTG_DIEPCTL0_EPENA) != 0U) {
-		dwc_flush_txfifo(usbd_dev, ep);
-		/* Disable the endpoint and wait for it to become actually disabled */
-		REBASE(OTG_DIEPCTL(ep)) |= OTG_DIEPCTL0_EPDIS;
-		while ((REBASE(OTG_DIEPINT(ep)) & OTG_DIEPINTX_EPDISD) == 0U)
-			continue;
-		REBASE(OTG_DIEPINT(ep)) = OTG_DIEPINTX_EPDISD;
-	}
+	if ((REBASE(OTG_DIEPCTL(ep)) & OTG_DIEPCTL0_EPENA) != 0U)
+		dwc_ep_in_cancel(usbd_dev, ep);
 
 	/* Configure the endpoint to accept the new packet */
 	if (ep == 0U)
@@ -324,6 +332,17 @@ uint16_t dwc_ep_read_packet(
 		/* All's said and done, so drop the read count by the amount read and return */
 		usbd_dev->rxbcnt -= count;
 	return count;
+}
+
+/* Drop the packet an enabled IN endpoint holds: flush its FIFO and disable it */
+static void dwc_ep_in_cancel(usbd_device *const usbd_dev, const uint8_t ep)
+{
+	dwc_flush_txfifo(usbd_dev, ep);
+	/* Disable the endpoint and wait for it to become actually disabled */
+	REBASE(OTG_DIEPCTL(ep)) |= OTG_DIEPCTL0_EPDIS;
+	while ((REBASE(OTG_DIEPINT(ep)) & OTG_DIEPINTX_EPDISD) == 0U)
+		continue;
+	REBASE(OTG_DIEPINT(ep)) = OTG_DIEPINTX_EPDISD;
 }
 
 static void dwc_flush_txfifo(usbd_device *const usbd_dev, const uint8_t ep)

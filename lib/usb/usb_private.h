@@ -122,6 +122,8 @@ struct _usbd_device {
 
 	uint16_t fifo_mem_top;
 	uint16_t fifo_mem_top_ep0;
+	/* IN endpoints given TX FIFO space since the last reset (bit per endpoint) */
+	uint16_t txfifo_allocated;
 	uint8_t force_nak[ENDPOINT_COUNT];
 	/*
 	 * We keep a backup copy of the out endpoint size registers to restore
