@@ -374,8 +374,15 @@ void dwc_poll(usbd_device *const usbd_dev)
 	 */
 	if (status & OTG_GINTSTS_IEPINT) {
 		for (size_t ep = 0U; ep < ENDPOINT_COUNT; ++ep) {
+			/*
+			 * Clear the notifications on this endpoint that we are about to act on, and only those: one
+			 * that comes after reading them (a packet sent meanwhile) stays set for the next poll rather
+			 * than being lost, which would leave the endpoint waiting for a completion for ever.
+			 */
+			const uint32_t flags = REBASE(OTG_DIEPINT(ep));
+			REBASE(OTG_DIEPINT(ep)) = flags;
 			/* If this endpoint has a completion, process it */
-			if (REBASE(OTG_DIEPINT(ep)) & OTG_DIEPINTX_XFRC) {
+			if (flags & OTG_DIEPINTX_XFRC) {
 				/* Mark the endpoint for NAK so we don't cause a protocol error */
 				REBASE(OTG_DIEPCTL(ep)) |= OTG_DIEPCTL0_SNAK;
 				/* Call any callback that might be available */
@@ -383,8 +390,6 @@ void dwc_poll(usbd_device *const usbd_dev)
 					usbd_dev->user_callback_ctr[ep][USB_TRANSACTION_IN](usbd_dev, ep);
 				}
 			}
-			/* Clear any and all interrupt notifications on this endpoint */
-			REBASE(OTG_DIEPINT(ep)) = REBASE(OTG_DIEPINT(ep));
 		}
 	}
 
