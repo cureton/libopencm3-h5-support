@@ -159,9 +159,15 @@ void dwc_ep_stall_set(usbd_device *const usbd_dev, const uint8_t endpoint_addres
 	const uint8_t dir = endpoint_address & 0x80U;
 	/* If the stall is for EP0, special-case to handle this correctly */
 	if (ep == 0U) {
-		/* Set/clear STALL on the IN side to properly communicate the condition back to the host */
+		/*
+		 * Set/clear STALL on both sides: a control transfer can fail in an OUT data stage as well as in an
+		 * IN data or status stage, and with only the IN side stalled an OUT data stage is NAKed for ever.
+		 * The core clears the OUT side's STALL itself when the next SETUP arrives (writing 0 to it has no
+		 * effect).
+		 */
 		if (stall) {
 			REBASE(OTG_DIEPCTL(ep)) |= OTG_DIEPCTL0_STALL;
+			REBASE(OTG_DOEPCTL(ep)) |= OTG_DOEPCTL0_STALL;
 		} else {
 			REBASE(OTG_DIEPCTL(ep)) &= ~OTG_DIEPCTL0_STALL;
 		}
