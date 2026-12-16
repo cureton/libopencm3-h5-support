@@ -42,6 +42,7 @@ LGPL License Terms @ref lgpl_license
 #define MAX_USER_SET_CONFIG_CALLBACK 4U
 
 #define MIN(a, b) ((a) < (b) ? (a) : (b))
+#define MAX(a, b) ((a) > (b) ? (a) : (b))
 
 /*
  * The max number of endpoints is core-dependant - for the F4 it's 4, for the H7 it's 8,

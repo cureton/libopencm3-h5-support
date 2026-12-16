@@ -32,6 +32,9 @@
 #define dev_base_address (usbd_dev->driver->base_address)
 #define REBASE(x)        MMIO32((x) + (dev_base_address))
 
+/* The RM's minimum TX FIFO depth, in words */
+#define DWC_TXFIFO_MIN_WORDS 16U
+
 static void dwc_flush_txfifo(usbd_device *usbd_dev, uint8_t ep);
 static void dwc_ep_in_cancel(usbd_device *usbd_dev, uint8_t ep);
 
@@ -47,14 +50,16 @@ void dwc_ep_setup(usbd_device *const usbd_dev, const uint8_t endpoint_address, c
 	const uint8_t dir = endpoint_address & 0x80U;
 	/* Convert the max packet length to a length in u32's */
 	const uint16_t packet_length = max_packet_length / 4U;
+	/* TX FIFOs must be at least 16 words deep, even for small packets */
+	const uint16_t txfifo_depth = MAX(packet_length, DWC_TXFIFO_MIN_WORDS);
 
 	/* Process if we're being asked to set up EP0, */
 	if (ep == 0U) {
 		/* Start by setting up the TX and RX FIFOs */
 		REBASE(OTG_GRXFSIZ) = usbd_dev->driver->rx_fifo_size;
-		REBASE(OTG_GNPTXFSIZ) = (packet_length << 16U) | usbd_dev->driver->rx_fifo_size;
+		REBASE(OTG_GNPTXFSIZ) = (txfifo_depth << 16U) | usbd_dev->driver->rx_fifo_size;
 		/* Update our internal state for how the FIFOs are presently allocated */
-		usbd_dev->fifo_mem_top_ep0 = usbd_dev->driver->rx_fifo_size + packet_length;
+		usbd_dev->fifo_mem_top_ep0 = usbd_dev->driver->rx_fifo_size + txfifo_depth;
 		usbd_dev->fifo_mem_top = usbd_dev->fifo_mem_top_ep0;
 		usbd_dev->txfifo_allocated = 0U;
 		/* Configure EP0 IN to allow us to send packets appropriately */
@@ -111,9 +116,9 @@ void dwc_ep_setup(usbd_device *const usbd_dev, const uint8_t endpoint_address, c
 			 * has if that is enough: allocating anew each time runs off the end of the FIFO memory.
 			 */
 			if (!(usbd_dev->txfifo_allocated & (1U << ep)) ||
-				(REBASE(OTG_DIEPTXF(ep)) >> 16U) < packet_length) {
-				REBASE(OTG_DIEPTXF(ep)) = (packet_length << 16U) | usbd_dev->fifo_mem_top;
-				usbd_dev->fifo_mem_top += packet_length;
+				(REBASE(OTG_DIEPTXF(ep)) >> 16U) < txfifo_depth) {
+				REBASE(OTG_DIEPTXF(ep)) = (txfifo_depth << 16U) | usbd_dev->fifo_mem_top;
+				usbd_dev->fifo_mem_top += txfifo_depth;
 				usbd_dev->txfifo_allocated |= 1U << ep;
 			}
 			/* If it was set up before and still holds a packet, drop that */
