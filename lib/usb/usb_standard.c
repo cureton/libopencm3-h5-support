@@ -212,16 +212,19 @@ static enum usbd_request_return_codes usb_standard_get_descriptor(
 		return USBD_REQ_HANDLED;
 	case USB_DT_CONFIGURATION:
 		*buf = usbd_dev->ctrl_buf;
-		*len = build_config_descriptor(usbd_dev, descr_idx, *buf, *len);
+		/* Built in the control buffer: no more than it holds */
+		*len = build_config_descriptor(usbd_dev, descr_idx, *buf, MIN(*len, usbd_dev->ctrl_buf_len));
 		return USBD_REQ_HANDLED;
 	case USB_DT_BOS:
 		if (!usbd_dev->bos || descr_idx != 0)
 			return USBD_REQ_NOTSUPP;
 		*buf = usbd_dev->ctrl_buf;
-		*len = build_bos_descriptor(usbd_dev, *buf, *len);
+		*len = build_bos_descriptor(usbd_dev, *buf, MIN(*len, usbd_dev->ctrl_buf_len));
 		return *len ? USBD_REQ_HANDLED : USBD_REQ_NOTSUPP;
 	case USB_DT_STRING:
 		sd = (struct usb_string_descriptor *)usbd_dev->ctrl_buf;
+		/* Built in the control buffer: no more than it holds */
+		*len = MIN(*len, usbd_dev->ctrl_buf_len);
 
 		if (descr_idx == 0) {
 			/* Send sane Language ID descriptor... */
