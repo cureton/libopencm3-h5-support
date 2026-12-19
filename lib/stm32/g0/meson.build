@@ -68,7 +68,7 @@ libstm32g0 = static_library(
 		libstm32_rcc_sources,
 		libstm32_rng_v1_sources,
 		libstm32_spi_v2_sources,
-		libstm32_timer_sources,
+		libstm32_timer_f0234_sources,
 		libstm32_usart_v2_sources,
 	],
 	c_args: libstm32g0_compile_args,
