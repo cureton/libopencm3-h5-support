@@ -54,7 +54,7 @@ libstm32g0 = static_library(
 	[
 		libstm32g0_sources,
 		libstm32_adc_v2_sources,
-		libstm32_crc_v1_sources,
+		libstm32_crc_v2_sources,
 		libstm32_dac_v1_sources,
 		libstm32_desig_v1_sources,
 		libstm32_dma_sources,
